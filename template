@@ -1,0 +1,141 @@
+main.py
+from flask import Flask, request, send_file
+from docx import Document
+import os
+from datetime import datetime
+
+app = Flask(__name__)
+os.makedirs("generated", exist_ok=True)
+
+# ------------------------
+# Proper date formatting (e.g. 23rd April 2026)
+# ------------------------
+def format_today():
+    day = int(datetime.now().strftime("%d"))
+    suffix = "th" if 11<=day<=13 else {1:"st",2:"nd",3:"rd"}.get(day%10,"th")
+    return f"{day}{suffix} {datetime.now().strftime('%B %Y')}"
+
+# ------------------------
+# Replace text safely (fixes Word split-text bug)
+# ------------------------
+def replace_text(doc, data):
+
+    def replace_in_paragraph(paragraph):
+        full_text = "".join(run.text for run in paragraph.runs)
+        for key, value in data.items():
+            if key in full_text:
+                full_text = full_text.replace(key, value)
+
+        if paragraph.runs:
+            paragraph.runs[0].text = full_text
+            for i in range(1, len(paragraph.runs)):
+                paragraph.runs[i].text = ""
+
+    for p in doc.paragraphs:
+        replace_in_paragraph(p)
+
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    replace_in_paragraph(p)
+
+# ------------------------
+# Auto reference generator
+# ------------------------
+def generate_reference(name, room):
+    surname = name.split(" ")[-1].upper()
+    room_clean = room.replace(" ", "").upper()
+    return f"{surname}.{room_clean}"
+
+# ------------------------
+# Home page
+# ------------------------
+@app.route("/")
+def home():
+    return """
+    <h2>KPI Contract Generator</h2>
+
+    <form method="POST" action="/generate">
+
+        <input name="name" placeholder="Full Name" required><br><br>
+        <input name="address" placeholder="Property Address" required><br><br>
+        <input name="room" placeholder="Room (e.g. ROOM A)" required><br><br>
+
+        <label>Start Date</label><br>
+        <input type="date" name="start" required><br><br>
+
+        <label>End Date</label><br>
+        <input type="date" name="end" required><br><br>
+
+        <input name="rent" placeholder="Monthly Rent (£)" required><br><br>
+        <input name="deposit" placeholder="Deposit (£)" required><br><br>
+
+        <button type="submit">Generate Contract</button>
+    </form>
+
+    <br><br>
+    <a href="/history">View Generated Contracts</a>
+    """
+
+# ------------------------
+# Generate contract
+# ------------------------
+@app.route("/generate", methods=["POST"])
+def generate():
+
+    name = request.form["name"]
+    room = request.form["room"]
+
+    today_date = format_today()
+    reference = generate_reference(name, room)
+
+    data = {
+        "{{NAME}}": name,
+        "{{ADDRESS}}": request.form["address"],
+        "{{ROOM}}": room,
+        "{{START_DATE}}": request.form["start"],
+        "{{END_DATE}}": request.form["end"],
+        "{{RENT}}": request.form["rent"],
+        "{{DEPOSIT}}": request.form["deposit"],
+        "{{REFERENCE}}": reference,
+        "{{TODAY_DATE}}": today_date
+    }
+
+    doc = Document("template.docx")
+    replace_text(doc, data)
+
+    filename = f"{name.replace(' ', '_')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+    filepath = os.path.join("generated", filename)
+
+    doc.save(filepath)
+
+    return send_file(filepath, as_attachment=True)
+
+# ------------------------
+# History page
+# ------------------------
+@app.route("/history")
+def history():
+    files = sorted(os.listdir("generated"), reverse=True)
+
+    links = ""
+    for f in files:
+        links += f'<a href="/download/{f}">{f}</a><br>'
+
+    return f"""
+    <h2>Generated Contracts</h2>
+    {links}
+    <br><br>
+    <a href="/">Back</a>
+    """
+
+@app.route("/download/<filename>")
+def download(filename):
+    return send_file(os.path.join("generated", filename), as_attachment=True)
+
+# ------------------------
+# Run
+# ------------------------
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=10000)
